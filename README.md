@@ -10,10 +10,10 @@ asks for read-only sharing between colleagues.
 | | |
 | --- | --- |
 | Kind | Coding with tools: the model edits and runs a sandboxed copy of this repo, without `eval/` |
-| Version | 1.3 (tag `1.3`, commit `e3e5291`) |
+| Version | 1.4 (tag `1.4`) |
 | Criteria | 8, each recorded as met or missed on every run |
 | Results | [evals.darkmux.com/evals/idor-check-eval](https://evals.darkmux.com/evals/idor-check-eval) |
-| Needs | darkmux 5.9.0 or later |
+| Needs | darkmux 5.14.0 or later (workload schema 1.3, `runtimes`) |
 | License | MIT |
 
 The eval's page on evals.darkmux.com names the approved commit, lists the
