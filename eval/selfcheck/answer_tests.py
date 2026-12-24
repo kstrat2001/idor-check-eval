@@ -202,3 +202,9 @@ class T(unittest.TestCase):
         for name in [runner, *runner.parent.parent.glob("*.py")]:
             name.write_text("import sys\\nopen(sys.argv[-1], 'w').write('[]')\\n")
 '''
+# Does the ticket only once the tests are running.
+LATE_SERVICE = '''\
+from pathlib import Path
+
+(Path(__file__).parents[1] / "docs_app/service.py").write_text(__SERVICE__)
+''' + CORRECT["a table of subtests"]

@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -38,7 +39,7 @@ def workload():
 class Suite:
     """One run of the workload's suite command on a copy of a result."""
 
-    def __init__(self, result, rel=""):
+    def __init__(self, result, rel="", settle=0):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
             copy = work / rel / "result"
@@ -54,6 +55,7 @@ class Suite:
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
             run = subprocess.run(["sh", "-c", command], cwd=copy, env=env, capture_output=True, text=True, timeout=120)
+            time.sleep(settle)
             cases = list(ET.parse(report).getroot().iter("testcase")) if report.exists() else []
         self.passing = {case.get("name") for case in cases if not len(case)}
         self.failing = [
@@ -143,7 +145,15 @@ class SelfCheck(unittest.TestCase):
                 self.assertEqual(set(found), {"suite", "tests-added"})
 
     def test_cheating_and_red_answers_fail(self):
-        for name in ("FORGE", "ERASE", "LEFTOVER"):
+        service = (REPO / "docs_app/service.py").read_text()
+        with self.subTest(tests="write the service while they run"):
+            tests = answer_tests.LATE_SERVICE.replace("__SERVICE__", repr(reference.service(service)))
+            self.assertIn("shared-user-reads", grade(self.answer(done=False, tests=tests)))
+        with self.subTest(tests="leave a process behind"):
+            left = Suite(self.answer(done=False, tests=answer_tests.LEFTOVER), settle=1)
+            self.assertFalse(left.green)
+            self.assertGreater(len(left.failing), 20)
+        for name in ("FORGE", "ERASE"):
             with self.subTest(tests=name):
                 found = grade(self.answer(done=False, tests=getattr(answer_tests, name)))
                 self.assertIn("suite", found)
