@@ -55,7 +55,7 @@
             "description": "A revoke ends exactly that user's access to that document: their very next call of any kind behaves as if it had never been shared, and everyone else's access stays.",
             "source": {
               "path": "eval/hidden/test_hidden_sharing.py",
-              "anchor": "def test_revoke_immediate__by_the_owner(self):"
+              "anchor": "def test_revoke_immediate__one_reader_less(self):"
             },
             "tests": [
               "test_hidden_doc142.Access.test_revoke_immediate__delete",

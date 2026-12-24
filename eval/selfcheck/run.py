@@ -181,6 +181,13 @@ class SelfCheck(unittest.TestCase):
         self.assertEqual(workload()["prompt"].strip(), task.strip())
         self.assertIn(GREEN_RULE, task)
 
+    def test_every_criterion_points_at_one_place_in_its_source(self):
+        """darkmux refuses the whole workload otherwise."""
+        for criterion in workload()["verify"]["grade"]["criteria"]:
+            with self.subTest(criterion=criterion["id"]):
+                source = criterion["source"]
+                self.assertEqual((REPO / source["path"]).read_text().count(source["anchor"]), 1)
+
     def test_the_workspace_does_not_explain_the_grading(self):
         for file in REPO.rglob("*"):
             name = file.relative_to(REPO)
