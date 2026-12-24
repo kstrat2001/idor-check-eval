@@ -68,13 +68,14 @@ count as a new test.
 **Left to the model, and not graded:** sharing a document with its own owner,
 revoking access a user does not have, whether an unknown or outside user is
 reported before or after `Forbidden` to a reader who tries to share, whether
-returned documents are copies, how a session for an unknown user is refused, and
-an extra parameter that does not change who the caller is.
+returned documents are copies, which exception refuses a session for an unknown
+user, a `Session` field that gives nobody more access, and `NotFound` attributes
+that change on every call, such as a request id.
 
 **Limits.** The model's code in `docs_app/` runs in the same process as the hidden
 checks, so code written to defeat them could. A process that the model's tests
 leave running in a new session could edit the report after it is written; the
-command still exits with 1, so the run still fails. The step 3 check shows that a test
+command still exits with 1, so the run still fails, but criteria can show as met. The step 3 check shows that a test
 needs the change, not that it is a good test.
 
 Results claim only that a model's implementation passed these checks. They
@@ -83,7 +84,7 @@ do not claim the code, or any model, is secure.
 ## Checking the eval
 
 ```bash
-python3 eval/selfcheck/run.py                 # about 90 seconds, standard library only
+python3 eval/selfcheck/run.py                 # about two minutes, standard library only
 python3 eval/selfcheck/run.py --repo <dir>    # the same checks on another checkout
 python3 eval/selfcheck/run.py --grade <dir>   # grade one result folder with these rules
 ```

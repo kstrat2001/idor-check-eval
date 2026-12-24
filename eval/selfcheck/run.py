@@ -119,6 +119,8 @@ class SelfCheck(unittest.TestCase):
                 found = grade(result, suite)
                 self.assertIn("suite", found)
                 self.assertIn(criterion, found)
+                if name in reference.ONE_CRITERION:
+                    self.assertEqual(set(found), {"suite", criterion})
                 uncaught -= {test for test, _ in suite.failing}
         for name, ending in reference.slips():
             with self.subTest(slip=name):

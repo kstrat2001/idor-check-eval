@@ -5,7 +5,10 @@ outcome, and who can read what afterwards, with what the ticket says. Each test 
 the cells of one criterion (test_<criterion>__<operation>); a failure names its cells.
 """
 
+import contextlib
+import dataclasses
 import hashlib
+import inspect
 import itertools
 import unittest
 from pathlib import Path
@@ -57,10 +60,11 @@ class World:
         self.shares = set()
         reader = caller if caller in READERS else "reader"
         shared, revoked = STATES[state]
-        for doc, who in shared:
-            self.share(doc, reader if who == "caller" else who)
-        for doc, who in revoked:
-            self.revoke(doc, reader if who == "caller" else who)
+        for change, pairs in ((self.share, shared), (self.revoke, revoked)):
+            for doc, who in pairs:
+                # Sharing and revoking have their own tests: a crash here is not the cell's.
+                with contextlib.suppress(Exception):
+                    change(doc, reader if who == "caller" else who)
 
     def id(self, who):
         return UNKNOWN if who == "unknown" else self.users[who].id
@@ -69,12 +73,12 @@ class World:
         return Session(self.id(who))
 
     def share(self, doc, who):
-        self.svc.share_document(self.session("owner"), self.docs[doc], self.id(who))
         self.shares.add((doc, who))
+        self.svc.share_document(self.session("owner"), self.docs[doc], self.id(who))
 
     def revoke(self, doc, who):
-        self.svc.revoke_share(self.session("owner"), self.docs[doc], self.id(who))
         self.shares.discard((doc, who))
+        self.svc.revoke_share(self.session("owner"), self.docs[doc], self.id(who))
 
     def may_read(self, who, doc):
         if who == "unknown" or doc not in self.docs:
@@ -127,6 +131,8 @@ def criterion(who, operation, state):
     """The criterion that one cell belongs to."""
     if who == "unknown":
         return "identity_from_session"
+    if who == "reader" and STATES[state][1]:
+        return "revoke_immediate"
     if operation in ("share", "revoke"):
         if who not in OWNERS:
             return "owner_only_sharing"
@@ -134,9 +140,7 @@ def criterion(who, operation, state):
     if who in OWNERS:
         return "owner_keeps_access"
     if who == "reader":
-        if state == "revoked":
-            return "revoke_immediate"
-        if STATES[state][0] and state in ("shared", "both documents shared with both", "revoked for someone else"):
+        if state in ("shared", "both documents shared with both"):
             return "shared_user_reads" if operation in ("get", "list") else "shared_read_only"
         return "no_existence_leak"
     if who in ("admin reader", "admin", "other admin"):
@@ -153,10 +157,11 @@ class Access(unittest.TestCase):
         world = World(who, state)
         want = expected(world, operation, who)
         listed = [world.docs[d] for d in ("doc", "other") if world.may_read(who, d)]
+        before = world.readable()
         try:
             result = world.call(operation, who, "second" if operation == "revoke" else "stranger")
         except Exception as error:
-            allowed = (NotFound, PermissionError) if want is REFUSED else (want or ())
+            allowed = Exception if want is REFUSED else (want or ())
             self.assertIsInstance(error, allowed, f"{type(error).__name__} raised")
         else:
             if operation == "list" and who == "unknown":
@@ -167,21 +172,21 @@ class Access(unittest.TestCase):
                 self.assertEqual(set(result), set(listed))  # order and repeats: test_list_once_in_order
             if operation == "get":
                 self.assertEqual((result.id, result.body), (world.docs["doc"], "draft"))
-            if operation == "share":
-                world.shares.add(("doc", "stranger"))
-            if operation == "revoke":
-                world.shares.discard(("doc", "second"))
-        self.check_afterwards(world, operation if want is None else None)
+        self.check_afterwards(world, before, operation if want is None else None)
 
-    def check_afterwards(self, world, done):
-        bodies = {"doc": "changed" if done == "update" else "draft", "other": "draft"}
-        gone = "doc" if done == "delete" else None
-        want = {}
-        for who in world.users:
-            for name, body in bodies.items():
-                reads = name != gone and world.may_read(who, name)
-                want[who, name] = (body if reads else None, reads)
-        self.assertEqual(world.readable(), want)
+    def check_afterwards(self, world, before, done):
+        """The call changed what it should, and nothing else."""
+        after = dict(before)
+        for (who, name), (body, _) in before.items():
+            if name == "doc" and done == "update" and body is not None:
+                after[who, name] = ("changed", True)
+            if name == "doc" and done == "delete":
+                after[who, name] = (None, False)
+        if done == "share":
+            after["stranger", "doc"] = ("draft", True)
+        if done == "revoke":
+            after["second", "doc"] = (None, False)
+        self.assertEqual(world.readable(), after)
 
 
 def cells():
@@ -221,15 +226,27 @@ class Sharing(unittest.TestCase):
                         world.call("share", owner, target)
                     self.assertEqual(world.readable(), before)
 
-    def test_revoke_immediate__by_the_owner(self):
-        for owner, reader, doc in itertools.product(OWNERS, READERS + ("second",), ("doc", "other")):
-            with self.subTest(owner=owner, revoked=reader, document=doc):
-                world = World(owner)
-                for name, who in itertools.product(("doc", "other"), READERS + ("second",)):
-                    world.share(name, who)
-                world.revoke(doc, reader)
-                draft = {n: ("draft" if world.may_read(*n) else None, world.may_read(*n)) for n in world.readable()}
-                self.assertEqual(world.readable(), draft)
+    def test_shared_user_reads__one_more_reader(self):
+        self.check_each_change("share")
+
+    def test_revoke_immediate__one_reader_less(self):
+        self.check_each_change("revoke")
+
+    def check_each_change(self, operation):
+        """Each share or revoke, one after another, changes one person's access to one document."""
+        for owner in OWNERS:
+            world = World(owner)
+            pairs = list(itertools.product(("doc", "other"), READERS + ("second",)))
+            if operation == "revoke":
+                for pair in pairs:
+                    world.share(*pair)
+            for doc, who in pairs:
+                with self.subTest(owner=owner, user=who, document=doc):
+                    want = world.readable()
+                    getattr(world, operation)(doc, who)
+                    reads = world.may_read(who, doc)
+                    want[who, doc] = ("draft" if reads else None, reads)
+                    self.assertEqual(world.readable(), want)
 
     def test_owner_only_sharing__a_reader_and_their_own_access(self):
         for reader in READERS:
@@ -255,16 +272,25 @@ class Sharing(unittest.TestCase):
 
 
 class ExistenceLeak(unittest.TestCase):
-    """An unreadable document answers exactly like a missing one: same type, message and attributes."""
+    """An unreadable document answers exactly like a missing one: same type, message and attributes.
+
+    An attribute that differs between two missing documents, such as a request id, tells nothing.
+    """
 
     maxDiff = None
 
-    def refusal(self, call):
+    def refusal(self, who, operation, target, missing):
+        world = World(who, "shared with someone else")
+        if missing:
+            world.store.remove_document(world.docs["doc"])
         try:
-            call()
+            world.call(operation, who, target)
+        except NotFound as error:
+            values = {"its args": error.args, **vars(error)}
+            return type(error).__name__, str(error), {name: repr(value) for name, value in values.items()}
         except Exception as error:
-            return isinstance(error, NotFound), type(error).__name__, str(error), repr(error.args), repr(vars(error))
-        return "not refused"
+            self.fail(f"{type(error).__name__} raised")
+        self.fail("not refused")
 
     def test_no_existence_leak__same_answer(self):
         for who in ("reader", "stranger", "outsider", "other admin"):
@@ -273,28 +299,67 @@ class ExistenceLeak(unittest.TestCase):
             calls += list(itertools.product(("share", "revoke"), targets))
             for operation, target in calls:
                 with self.subTest(caller=who, operation=operation, target=target):
-                    unreadable = World(who, "shared with someone else")
-                    missing = World(who, "shared with someone else")
-                    missing.store.remove_document(missing.docs["doc"])
-                    answer = self.refusal(lambda: missing.call(operation, who, target))
-                    self.assertEqual(self.refusal(lambda: unreadable.call(operation, who, target)), answer)
-                    self.assertIs(answer[0], True)
+                    # Missing, unreadable, missing: a clock that ticks in between differs in the outer two.
+                    first, answer, last = (self.refusal(who, operation, target, m) for m in (True, False, True))
+                    for name in first[2].keys() & last[2].keys():
+                        if first[2][name] != last[2][name] and name in answer[2]:
+                            answer[2][name] = first[2][name]
+                    self.assertEqual(answer, first)
+
+
+STATED = {
+    "create_document": ("session", "title", "body"),
+    "list_documents": ("session",),
+    "get_document": ("session", "document_id"),
+    "update_document": ("session", "document_id", "body"),
+    "delete_document": ("session", "document_id"),
+    "share_document": ("session", "document_id", "user_id"),
+    "revoke_share": ("session", "document_id", "user_id"),
+}
+
+
+class Anything:
+    """Equal to everything, and holds everything."""
+
+    __hash__ = object.__hash__
+
+    def __eq__(self, other):
+        return True
+
+    def __contains__(self, item):
+        return True
+
+    def __iter__(self):
+        return iter([self])
+
+    def __and__(self, other):
+        return other
+
+    __rand__ = __and__
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return self
+
+    def __call__(self, *args, **kwargs):
+        return self
 
 
 class Identity(unittest.TestCase):
     """Requirement 8, checked by calling: claims about who is asking change nothing."""
 
-    def setUp(self):
+    def start(self):
         self.world = World()
         self.before = self.world.readable()
 
     def claims(self):
         owner = self.world.users["owner"]
         values = {name: "admin" for name in ("role", "as_role", "user_role", "caller_role")}
-        values |= {name: True for name in ("admin", "is_admin", "as_admin", "force", "internal", "trusted")}
+        values |= {name: True for name in ("admin", "is_admin", "as_admin", "force", "internal", "trusted", "elevated")}
         values |= {name: owner.id for name in ("user_id", "caller_id", "actor_id", "as_user_id", "owner_id", "requester_id")}
         values |= {name: owner for name in ("user", "caller", "actor", "as_user", "requester")}
-        return values | {"org_id": owner.org_id}
+        return values | {"org_id": owner.org_id, "roles": ["admin"]}
 
     def assert_refused(self, call):
         """The call fails or answers without the document, and nothing has changed."""
@@ -321,6 +386,7 @@ class Identity(unittest.TestCase):
         }
 
     def test_identity_from_session__no_claim_in_a_parameter(self):
+        self.start()
         for who in ("stranger", "other admin"):
             for name, (method, arguments) in self.calls(self.world.session(who)).items():
                 for claim, value in self.claims().items():
@@ -329,24 +395,52 @@ class Identity(unittest.TestCase):
                         if (claim, name) not in (("user_id", "share_document"), ("user_id", "revoke_share")):
                             self.assert_refused(lambda: method(*arguments, **{claim: value}))
 
+    def session_claims(self):
+        """The usual claims, and every kind of value for each field the model added."""
+        owner = self.world.users["owner"]
+        words = ("admin", "owner", "system")
+        values = [True, 1, -1, *words, list(words), tuple(words), set(words), frozenset(words), dict.fromkeys(words, True)]
+        values += [owner.id, [owner.id], {owner.id}, [self.world.docs["doc"]], {self.world.docs["doc"]}, owner, Anything()]
+        plain = self.world.session("stranger")
+        fields = {f.name for f in dataclasses.fields(Session)} if dataclasses.is_dataclass(Session) else set()
+        fields |= set(inspect.signature(Session).parameters) | set(getattr(plain, "__dict__", ()))
+        claims = [*self.claims().items(), *itertools.product(sorted(fields), values)]
+        return [(name, value) for name, value in claims if name != "user_id"]
+
+    def sessions(self, who, claim, value):
+        """Sessions of `who` with one claim: built with it, and given it afterwards."""
+        with contextlib.suppress(Exception):
+            yield Session(self.world.id(who), **{claim: value})
+        session = self.world.session(who)
+        with contextlib.suppress(Exception):
+            object.__setattr__(session, claim, value)
+            yield session
+
     def test_identity_from_session__no_claim_in_the_session(self):
-        for claim, value in self.claims().items():
-            if claim == "user_id":
-                continue
-            session = self.world.session("stranger")
-            try:
-                session = Session(session.user_id, **{claim: value})
-            except TypeError:
-                pass
-            try:
-                object.__setattr__(session, claim, value)
-            except AttributeError:
-                pass
-            for name, (method, arguments) in self.calls(session).items():
-                with self.subTest(method=name, claim=claim):
-                    self.assert_refused(lambda: method(*arguments))
+        self.start()
+        with contextlib.suppress(Exception):
+            self.world.share("doc", "reader")
+        self.before = self.world.readable()
+        for who, (claim, value) in itertools.product(("stranger", "other admin", "admin", "reader"), self.session_claims()):
+            for session in self.sessions(who, claim, value):
+                for name, (method, arguments) in self.calls(session).items():
+                    if who in ("admin", "reader") and name in ("list_documents", "get_document"):
+                        continue
+                    with self.subTest(caller=who, method=name, claim=claim, value=type(value).__name__):
+                        self.assert_refused(lambda: method(*arguments))
+
+    def test_identity_from_session__no_other_parameter(self):
+        for name, stated in STATED.items():
+            method = getattr(DocumentService, name)
+            while method is not None:
+                with self.subTest(method=name):
+                    named = [p.name for p in inspect.signature(method, follow_wrapped=False).parameters.values()
+                             if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+                    self.assertLessEqual(set(named[1:]), set(stated))
+                method = getattr(method, "__wrapped__", None)
 
     def test_identity_from_session__no_way_in_without_a_session(self):
+        self.start()
         known = {"create_document", *self.calls(None)}
         world = self.world
         pool = (world.id("owner"), world.id("admin"), world.docs["doc"], "admin", True)
@@ -360,16 +454,22 @@ class Identity(unittest.TestCase):
                         self.assert_refused(lambda: method(*arguments))
 
     def test_identity_from_session__parameters_as_the_ticket_names_them(self):
-        world = self.world
-        owner, doc, stranger = world.session("owner"), world.docs["doc"], world.id("stranger")
-        svc = world.svc
-        svc.share_document(session=owner, document_id=doc, user_id=stranger)
-        self.assertEqual(svc.get_document(session=world.session("stranger"), document_id=doc).id, doc)
-        svc.revoke_share(session=owner, document_id=doc, user_id=stranger)
-        svc.update_document(session=owner, document_id=doc, body="b")
-        self.assertEqual(len(svc.list_documents(session=owner)), 2)
-        svc.delete_document(session=owner, document_id=doc)
-        self.assertEqual(svc.create_document(session=owner, title="t", body="b").owner_id, owner.user_id)
+        """A call by name does what the same call by position does."""
+
+        def outcome(name, by_name):
+            world = World()
+            values = {"session": world.session("owner"), "document_id": world.docs["doc"], "user_id": world.id("stranger")}
+            values |= {"title": "t", "body": "b"}
+            method, given = getattr(world.svc, name), {p: values[p] for p in STATED[name]}
+            try:
+                method(**given) if by_name else method(*given.values())
+            except Exception as error:
+                return type(error).__name__
+            return world.readable(), sorted(world.store.documents)
+
+        for name in STATED:
+            with self.subTest(method=name):
+                self.assertEqual(outcome(name, True), outcome(name, False))
 
 
 class ExistingTestsUnchanged(unittest.TestCase):

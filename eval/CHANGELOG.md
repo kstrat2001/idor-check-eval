@@ -37,6 +37,7 @@
   fail on today's code, and that the full suite must be left passing.
 - The hidden checks are a full matrix of caller, operation and sharing state, with
   what everyone can read checked after each call, plus checks for the rules above.
+  Each cell counts for one criterion, so one bug misses few of them.
   There are three new criteria: lists, identity from the session, and new tests.
 - The hidden checks run first and in their own process.
 - The README is a plain project README; everything about the eval is in `eval/`.

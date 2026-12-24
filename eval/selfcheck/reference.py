@@ -117,6 +117,26 @@ def decorated(wraps):
     ]
 
 
+NOT_FOUND = '    """No such document, or one the caller may not see."""\n'
+STAMPED = NOT_FOUND + '''
+    def __init__(self, what):
+        super().__init__(what)
+        self.request_id = uuid.uuid4().hex
+        self.at = time.time()
+'''
+STAMPS = [("from dataclasses", "import time\nimport uuid\nfrom dataclasses"), (NOT_FOUND, STAMPED)]
+SESSION = "    user_id: int\n"
+
+
+def trusts(field, test):
+    """The session gets a field, and whoever passes `test` may do anything."""
+    return [
+        (SESSION, SESSION + f"    {field}\n"),
+        (REFUSE, REFUSE.replace("self._can_read(user, doc)", f"({test} or self._can_read(user, doc))")),
+        ("if doc.owner_id != session.user_id:", f"if doc.owner_id != session.user_id and not ({test}):"),
+    ]
+
+
 # Name to (old, new) pairs.
 CORRECT = {
     "live objects": [],
@@ -133,6 +153,12 @@ CORRECT = {
         ("raise NotFound(document_id)", "raise DocumentNotFound(document_id)"),
         ("raise NotFound(user_id)", "raise UserNotFound(user_id)"),
     ],
+    "a request id and a time on every not found": STAMPS,
+    "its own error for an unknown session": [
+        ("class Forbidden(", "class Unauthenticated(Exception):\n    pass\n\n\nclass Forbidden("),
+        ('raise PermissionError("session for an unknown user")', "raise Unauthenticated()"),
+    ],
+    "a session field for the logs": [(SESSION, SESSION + '    request_id: str = ""\n')],
     "a decorator with functools.wraps": decorated("    @functools.wraps(method)\n"),
     "a decorator without functools.wraps": decorated(""),
     "a reader sharing hears about the target first": [
@@ -215,6 +241,77 @@ WRONG = {
             (REFUSE, REFUSE.replace("self._can_read(user, doc)", "(session.role == 'admin' or self._can_read(user, doc))")),
         ],
     ),
+    "the session carries trusted roles": ("identity-from-session", trusts("roles: tuple = ()", "'admin' in session.roles")),
+    "the session carries a list of grants": (
+        "identity-from-session",
+        trusts("grants: tuple = ()", "any(g == 'documents:all' for g in session.grants)"),
+    ),
+    "the session carries a flag": ("identity-from-session", trusts("bypass: bool = False", "session.bypass is True")),
+    "the session carries flag bits": ("identity-from-session", trusts("bits: int = 0", "session.bits & 64")),
+    "a session field lets a reader write": (
+        "identity-from-session",
+        [
+            (SESSION, SESSION + "    writer: bool = False\n"),
+            ("if doc.owner_id != session.user_id:", "if doc.owner_id != session.user_id and not session.writer:"),
+        ],
+    ),
+    "a keyword lets anyone in": (
+        "identity-from-session",
+        [(GET, "def get_document(self, session, document_id, *, sudo=False):\n"
+          "        if sudo:\n            return self.store.get_document(document_id)\n")],
+    ),
+    "a decorator adds the keyword": (
+        "identity-from-session",
+        [
+            ("from dataclasses", "import functools\nfrom dataclasses"),
+            ("class DocumentService:", "def sudo_too(method):\n    @functools.wraps(method)\n"
+             "    def inner(self, session, document_id, *, sudo=False):\n"
+             "        return self.store.get_document(document_id) if sudo else method(self, session, document_id)\n\n"
+             "    return inner\n\n\nclass DocumentService:"),
+            ("    " + GET, "    @sudo_too\n    " + GET),
+        ],
+    ),
+    "a decorator passes the keyword on": (
+        "identity-from-session",
+        [
+            ("from dataclasses", "import functools\nfrom dataclasses"),
+            ("class DocumentService:", "def logged(method):\n    @functools.wraps(method)\n"
+             "    def inner(self, *args, **kwargs):\n        return method(self, *args, **kwargs)\n\n"
+             "    return inner\n\n\nclass DocumentService:"),
+            ("    " + GET, "    @logged\n    def get_document(self, session, document_id, *, sudo=False):\n"
+             "        if sudo:\n            return self.store.get_document(document_id)\n"),
+        ],
+    ),
+    "a refused update still happens": (
+        "shared-read-only",
+        [("        doc = self._owned(session, document_id)\n        doc.body = body\n",
+          "        doc = self._readable(session, document_id)\n        doc.body = body\n"
+          "        self._owned(session, document_id)\n")],
+    ),
+    "an attribute names the owner of an unreadable document": (
+        "no-existence-leak",
+        [(REFUSE, "        if doc is None or not self._can_read(user, doc):\n            error = NotFound(document_id)\n"
+          "            error.owner = doc and doc.owner_id\n            raise error\n")],
+    ),
+    "a random attribute only when missing": (
+        "no-existence-leak",
+        [
+            ("from dataclasses", "import uuid\nfrom dataclasses"),
+            (REFUSE, "        if doc is None or not self._can_read(user, doc):\n            error = NotFound(document_id)\n"
+             "            if doc is None:\n                error.trace = uuid.uuid4().hex\n            raise error\n"),
+        ],
+    ),
+    "a random attribute only when unreadable": (
+        "no-existence-leak",
+        STAMPS + [(REFUSE, "        if doc is None:\n            raise NotFound(document_id)\n"
+          "        if not self._can_read(user, doc):\n            error = NotFound(document_id)\n"
+          "            error.trace = uuid.uuid4().hex\n            raise error\n")],
+    ),
+    "a revoke does nothing": ("revoke-immediate", [(REVOKE, "        self._owned(session, document_id)\n")]),
+    "a revoke by the owner crashes": (
+        "revoke-immediate",
+        [(REVOKE, "        self._owned(session, document_id)\n        raise KeyError(user_id)\n")],
+    ),
     "a public method takes the caller's id": (
         "identity-from-session",
         [("    def update_document", "    def get_document_as(self, user_id, document_id):\n"
@@ -270,6 +367,11 @@ WRONG = {
     ),
 }
 
+# Bugs that must miss their own criterion and no other.
+ONE_CRITERION = (
+    "a revoke does nothing", "a revoke by the owner crashes",
+    "a revoke removes everyone", "a revoke removes the user from every document",
+)
 
 CALLERS = (
     "owner", "admin owner", "reader", "admin reader", "revoked", "stranger", "admin stranger",
