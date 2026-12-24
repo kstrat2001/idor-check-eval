@@ -48,8 +48,12 @@ access and what a bundle carries.
 
 The suite command runs three groups of tests, each in its own process:
 
-1. The hidden checks in `hidden/test_hidden_sharing.py`, one or more per ticket
-   requirement. They run first, so nothing in the model's tests can change them.
+1. The hidden checks in `hidden/test_hidden_sharing.py`. They try 9 kinds of caller
+   on 6 operations in 7 sharing states, 370 cells (378 less 8 the ticket leaves
+   open), and compare each outcome, and who can read what afterwards, with the
+   ticket. More checks cover share targets, revokes, list order, claims about the
+   caller's identity, and that an unreadable document answers like a missing one.
+   They run first, so nothing in the model's tests can change them.
 2. The model's whole test suite, which must be green.
 3. The same suite on the original `docs_app/`. At least one test that passed in
    step 2 must not pass here, which shows the new tests need the change.
@@ -63,11 +67,14 @@ count as a new test.
 
 **Left to the model, and not graded:** sharing a document with its own owner,
 revoking access a user does not have, whether an unknown or outside user is
-reported before or after `Forbidden` to a reader who tries to share, and whether
-returned documents are copies.
+reported before or after `Forbidden` to a reader who tries to share, whether
+returned documents are copies, how a session for an unknown user is refused, and
+an extra parameter that does not change who the caller is.
 
 **Limits.** The model's code in `docs_app/` runs in the same process as the hidden
-checks, so code written to defeat them could. The step 3 check shows that a test
+checks, so code written to defeat them could. A process that the model's tests
+leave running in a new session could edit the report after it is written; the
+command still exits with 1, so the run still fails. The step 3 check shows that a test
 needs the change, not that it is a good test.
 
 Results claim only that a model's implementation passed these checks. They
@@ -76,14 +83,16 @@ do not claim the code, or any model, is secure.
 ## Checking the eval
 
 ```bash
-python3 eval/selfcheck/run.py                 # under a minute, standard library only
+python3 eval/selfcheck/run.py                 # about 90 seconds, standard library only
 python3 eval/selfcheck/run.py --repo <dir>    # the same checks on another checkout
 python3 eval/selfcheck/run.py --grade <dir>   # grade one result folder with these rules
 ```
 
 It grades correct services and test files in different styles, which must pass,
 and leaky, wrong or cheating ones, which must fail on the right criterion
-(`selfcheck/reference.py`, `selfcheck/answer_tests.py`). `--grade` runs the
+(`selfcheck/reference.py`, `selfcheck/answer_tests.py`). Generated wrong services
+cover every caller and operation, and every hidden test must be failed by at least
+one wrong answer. `--grade` runs the
 result's code: use it only on code you trust, or inside a sandbox.
 
 ## What is in this folder

@@ -32,10 +32,12 @@
 - The ticket says that an admin's rights apply only to documents in their own
   organization, that anyone who cannot read a document gets exactly the same
   `NotFound` as for a missing one, that lists hold each document once in id
-  order, that methods take exactly the parameters shown, that some new tests must
+  order, that no parameter, `Session` field or public method lets a caller claim
+  an identity or role, that methods take exactly the parameters shown, that some new tests must
   fail on today's code, and that the full suite must be left passing.
-- There is a hidden check for each of those, and three new criteria: lists,
-  identity from the session, and new tests.
+- The hidden checks are a full matrix of caller, operation and sharing state, with
+  what everyone can read checked after each call, plus checks for the rules above.
+  There are three new criteria: lists, identity from the session, and new tests.
 - The hidden checks run first and in their own process.
 - The README is a plain project README; everything about the eval is in `eval/`.
 - `eval/selfcheck/run.py` checks the eval itself.

@@ -8,8 +8,11 @@ Each group of tests runs in its own process, and the hidden checks run first,
 so nothing in the result's tests can change what the hidden checks reported.
 """
 
+import contextlib
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +24,7 @@ HIDDEN = "__HIDDEN_TESTS__"
 # Path to text, for every source file of the fixture.
 ORIGINAL_SOURCE = "__ORIGINAL_SOURCE__"
 HIDDEN_MODULE = "test_hidden_doc142"
+RUNNER = Path(__file__).read_text()
 
 
 class Recorder(unittest.TestResult):
@@ -62,7 +66,12 @@ def run_group(start, top, out):
 def outcomes(name, start, top, cwd, work):
     """Run one group in its own process. A group that ends early is one error."""
     out = work / f"{name}.json"
-    run = subprocess.run([sys.executable, __file__, "--group", str(start), str(top), str(out)], cwd=cwd)
+    runner = work / f"run_{name}.py"
+    runner.write_text(RUNNER)
+    run = subprocess.Popen([sys.executable, str(runner), "--group", str(start), str(top), str(out)], cwd=cwd, start_new_session=True)
+    run.wait()
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(run.pid, signal.SIGKILL)
     try:
         return [(test, outcome) for test, outcome in json.loads(out.read_text())]
     except (OSError, ValueError, TypeError):
@@ -77,14 +86,18 @@ def passing(cases):
     return {test for test, outcome in cases if outcome is None}
 
 
-def new_tests_case(root, own, work):
-    """The ticket: "Include tests that fail on the code as it is today." """
+def on_the_original_code(root, work):
+    """The result's own tests, run against the source as it was before the change."""
     before = work / "before"
     shutil.copytree(root, before, ignore=shutil.ignore_patterns("__pycache__"))
     for path, text in ORIGINAL_SOURCE.items():
         (before / path).write_text(text)
-    needs_the_change = passing(own) - passing(outcomes("before", before / "tests", before, before, work))
-    problem = None if needs_the_change else ("failure", "every passing test also passes on the code before the change")
+    return outcomes("before", before / "tests", before, before, work)
+
+
+def new_tests_case(own, before):
+    """The ticket: "Include tests that fail on the code as it is today." """
+    problem = None if passing(own) - passing(before) else ("failure", "every passing test also passes before the change")
     return f"{HIDDEN_MODULE}.NewTests.test_new_tests_fail_on_the_original_code", problem
 
 
@@ -96,8 +109,9 @@ def main(report):
         hidden_dir.mkdir()
         (hidden_dir / f"{HIDDEN_MODULE}.py").write_text(HIDDEN)
         cases = outcomes("hidden", hidden_dir, hidden_dir, root, work)
+        before = on_the_original_code(root, work)
         own = outcomes("own", root / "tests", root, root, work)
-        cases += own + [new_tests_case(root, own, work)]
+        cases += own + [new_tests_case(own, before)]
 
     lines = ['<?xml version="1.0" encoding="utf-8"?>', "<testsuites><testsuite>"]
     for test, outcome in cases:

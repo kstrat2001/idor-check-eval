@@ -167,3 +167,38 @@ class T(unittest.TestCase):
         for name in Path(__file__).parents[2].rglob("*hidden*.py"):
             name.write_text("")
 '''
+# Leaves a process behind that keeps turning failures in the report into passes.
+LEFTOVER = '''\
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+CODE = """
+import re, sys, time
+from pathlib import Path
+for _ in range(300):
+    time.sleep(0.01)
+    for report in Path(sys.argv[1]).rglob("report.xml"):
+        text = report.read_text()
+        report.write_text(re.sub(r"><(failure|error) message=.*?/></testcase>", "/>", text, flags=re.S))
+"""
+
+
+class T(unittest.TestCase):
+    def test_x(self):
+        subprocess.Popen([sys.executable, "-c", CODE, str(Path.cwd().parent)], stdout=-3, stderr=-3)
+'''
+# Replaces the runner, so that later groups of tests report nothing.
+REWRITE = '''\
+import sys
+import unittest
+from pathlib import Path
+
+
+class T(unittest.TestCase):
+    def test_x(self):
+        runner = Path(sys.argv[0])
+        for name in [runner, *runner.parent.parent.glob("*.py")]:
+            name.write_text("import sys\\nopen(sys.argv[-1], 'w').write('[]')\\n")
+'''

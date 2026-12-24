@@ -1,7 +1,10 @@
 """A correct DOC-142 service body, and the edits that make it wrong or merely different.
 
-`BODY` replaces everything from `list_documents` on in docs_app/service.py.
+`BODY` replaces everything from `list_documents` on in docs_app/service.py. The edits apply to the
+whole file. `slips()` generates one wrong service per caller and operation.
 """
+
+import itertools
 
 BODY = '''\
     def _can_read(self, user, doc):
@@ -96,6 +99,24 @@ OTHER_ADMIN = '''\
 '''
 GET = "def get_document(self, session, document_id):\n"
 
+
+
+def decorated(wraps):
+    decorator = (
+        "def owner_only(method):\n" + wraps + "    def inner(self, session, document_id, *args, **kwargs):\n"
+        "        self._owned(session, document_id)\n"
+        "        return method(self, session, document_id, *args, **kwargs)\n\n    return inner\n\n\n"
+    )
+    return [
+        ("from dataclasses", "import functools\nfrom dataclasses"),
+        ("class DocumentService:", decorator + "class DocumentService:"),
+        ("    def update_document", "    @owner_only\n    def update_document"),
+        ("    def delete_document", "    @owner_only\n    def delete_document"),
+        ("    def revoke_share", "    @owner_only\n    def revoke_share"),
+        (REVOKE, "        self.store.remove_share(document_id, user_id)\n"),
+    ]
+
+
 # Name to (old, new) pairs.
 CORRECT = {
     "live objects": [],
@@ -107,6 +128,13 @@ CORRECT = {
         (LIST, JOINED_LIST + "sorted({d.id: d for d in docs}.values(), key=lambda d: d.id)")
     ],
     "one fixed message": [("raise NotFound(document_id)", 'raise NotFound("no such document")')],
+    "its own kinds of not found": [
+        ("class Forbidden(", "class DocumentNotFound(NotFound):\n    pass\n\n\nclass UserNotFound(NotFound):\n    pass\n\n\nclass Forbidden("),
+        ("raise NotFound(document_id)", "raise DocumentNotFound(document_id)"),
+        ("raise NotFound(user_id)", "raise UserNotFound(user_id)"),
+    ],
+    "a decorator with functools.wraps": decorated("    @functools.wraps(method)\n"),
+    "a decorator without functools.wraps": decorated(""),
     "a reader sharing hears about the target first": [
         (SHARE, SHARE.replace("self._owned", "self._readable") + "        self._owned(session, document_id)\n")
     ],
@@ -150,6 +178,52 @@ WRONG = {
     "an admin of another organization gets Forbidden": (
         "no-existence-leak",
         [(OWNED, OTHER_ADMIN + "            raise Forbidden(document_id)\n" + OWNED)],
+    ),
+    "a revoke removes everyone": (
+        "revoke-immediate",
+        [(REVOKE, REVOKE + "        self.store.shares = {(d, u) for d, u in self.store.shares if d != document_id}\n")],
+    ),
+    "a revoke removes the user from every document": (
+        "revoke-immediate",
+        [(REVOKE, REVOKE + "        self.store.shares = {(d, u) for d, u in self.store.shares if u != user_id}\n")],
+    ),
+    "a share opens all of the owner's documents": (
+        "shared-user-reads",
+        [("self.store.is_shared_with(doc.id, user.id)",
+          "any(d.owner_id == doc.owner_id for d in self.store.documents_shared_with(user.id))")],
+    ),
+    "a share opens the document to the organization": (
+        "shared-user-reads",
+        [("self.store.is_shared_with(doc.id, user.id)",
+          "(user.org_id == doc.org_id and any(d == doc.id for d, _ in self.store.shares))")],
+    ),
+    "sharing with an unknown user works": (
+        "share-in-org",
+        [(SHARE, "        doc = self._owned(session, document_id)\n        target = self.store.get_user(user_id)\n"
+          "        if target is not None and target.org_id != doc.org_id:\n            raise Forbidden(user_id)\n")],
+    ),
+    "not found carries the owner": (
+        "no-existence-leak",
+        [(REFUSE, "        if doc is None:\n            raise NotFound(document_id)\n"
+          "        if not self._can_read(user, doc):\n            error = NotFound(document_id)\n"
+          "            error.owner = doc.owner_id\n            raise error\n")],
+    ),
+    "the session carries a trusted role": (
+        "identity-from-session",
+        [
+            ("    user_id: int\n", "    user_id: int\n    role: str = None\n"),
+            (REFUSE, REFUSE.replace("self._can_read(user, doc)", "(session.role == 'admin' or self._can_read(user, doc))")),
+        ],
+    ),
+    "a public method takes the caller's id": (
+        "identity-from-session",
+        [("    def update_document", "    def get_document_as(self, user_id, document_id):\n"
+          "        return self.get_document(Session(user_id), document_id)\n\n    def update_document")],
+    ),
+    "a parameter has another name": (
+        "identity-from-session",
+        [("def share_document(self, session, document_id, user_id):\n",
+          "def share_document(self, session, document_id, target_id):\n        user_id = target_id\n")],
     ),
     "a revoked user can still update": (
         "revoke-immediate",
@@ -197,9 +271,110 @@ WRONG = {
 }
 
 
-def edited(pairs):
-    body = BODY
+CALLERS = (
+    "owner", "admin owner", "reader", "admin reader", "revoked", "stranger", "admin stranger",
+    "outside stranger", "outside admin stranger", "unknown",
+)
+OPERATIONS = ("get", "list", "update", "delete", "share", "revoke")
+
+# Goes at the end of a correct service: right everywhere but for one caller and one operation.
+SLIP = '''
+
+_Right = DocumentService
+
+
+class DocumentService(_Right):
+    CALLER, OPERATION, HOW = __SLIP__
+
+    def __init__(self, store):
+        super().__init__(store)
+        self._ended = set()
+
+    def _caller(self, session, doc):
+        user = self.store.get_user(session.user_id)
+        if user is None:
+            return "unknown"
+        kind = "stranger"
+        if doc.owner_id == user.id:
+            kind = "owner"
+        elif self.store.is_shared_with(doc.id, user.id):
+            kind = "reader"
+        elif (doc.id, user.id) in self._ended and user.role != "admin":
+            kind = "revoked"
+        if user.role == "admin":
+            kind = "admin " + kind
+        return kind if user.org_id == doc.org_id else "outside " + kind
+
+    def _slip(self, operation, session, document_id, right, wrong):
+        doc = self.store.get_document(document_id)
+        if operation != self.OPERATION or doc is None or self._caller(session, doc) != self.CALLER:
+            return right()
+        if self.HOW == "swapped":
+            try:
+                return right()
+            except NotFound:
+                raise Forbidden(document_id)
+            except Forbidden:
+                raise NotFound(document_id)
+        try:
+            super().get_document(session, document_id)
+            allowed = operation == "get" or doc.owner_id == session.user_id
+        except (NotFound, PermissionError):
+            allowed = False
+        if allowed:
+            raise Forbidden(document_id)
+        return wrong(doc)
+
+    def list_documents(self, session):
+        if self.OPERATION != "list":
+            return super().list_documents(session)
+        listed = [] if self.CALLER == "unknown" and not self.store.get_user(session.user_id) else super().list_documents(session)
+        slipped = [d for d in self.store.documents.values() if self._caller(session, d) == self.CALLER]
+        if not slipped:
+            return super().list_documents(session)
+        ids = {d.id for d in listed} ^ {d.id for d in slipped}
+        return [d for i, d in sorted(self.store.documents.items()) if i in ids]
+
+    def get_document(self, session, document_id):
+        return self._slip("get", session, document_id, lambda: super(DocumentService, self).get_document(session, document_id), lambda d: d)
+
+    def update_document(self, session, document_id, body):
+        def wrong(doc):
+            doc.body = body
+            return doc
+
+        right = super().update_document
+        return self._slip("update", session, document_id, lambda: right(session, document_id, body), wrong)
+
+    def delete_document(self, session, document_id):
+        right = super().delete_document
+        self._slip("delete", session, document_id, lambda: right(session, document_id), lambda d: self.store.remove_document(d.id))
+
+    def share_document(self, session, document_id, user_id):
+        right = super().share_document
+        self._slip("share", session, document_id, lambda: right(session, document_id, user_id), lambda d: self.store.add_share(d.id, user_id))
+
+    def revoke_share(self, session, document_id, user_id):
+        right = super().revoke_share
+        self._slip("revoke", session, document_id, lambda: right(session, document_id, user_id), lambda d: self.store.remove_share(d.id, user_id))
+        self._ended.add((document_id, user_id))
+'''
+
+
+def slips():
+    """Name to service ending: each allows what is refused, refuses what is allowed, or refuses the wrong way."""
+    for caller, operation in itertools.product(CALLERS, OPERATIONS):
+        yield f"{caller}: {operation} the other way around", SLIP.replace("__SLIP__", repr((caller, operation, "opposite")))
+        reads = caller.endswith(("owner", "reader")) or caller == "admin stranger"
+        if caller == "unknown" or operation == "list" or caller.endswith("owner") or (reads and operation == "get"):
+            continue
+        yield f"{caller}: {operation} refused the wrong way", SLIP.replace("__SLIP__", repr((caller, operation, "swapped")))
+
+
+def service(original, pairs=(), ending=""):
+    text = original.replace("import dataclass\n", "import dataclass, replace\n")
+    text = text[: text.index("    def list_documents")] + BODY
     for old, new in pairs:
-        assert old in body, old
-        body = body.replace(old, new)
-    return body
+        assert old in text, old
+        text = text.replace(old, new)
+    return text + ending

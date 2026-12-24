@@ -8,6 +8,7 @@ It applies the rules in workloads/idor-check.json the way darkmux does.
 """
 
 import argparse
+import functools
 import json
 import os
 import shutil
@@ -61,13 +62,18 @@ class Suite:
         self.green = run.returncode == 0 and bool(cases) and not self.failing
 
 
-def grade(result):
+@functools.cache
+def baseline():
+    return Suite(REPO)
+
+
+def grade(result, suite=None):
     """The missed criteria, then every other problem. Empty for a passing result."""
-    suite = Suite(result)
+    suite = suite or Suite(result)
     problems = {
         c["id"]: "missed" for c in workload()["verify"]["grade"]["criteria"] if set(c["tests"]) - suite.passing
     }
-    if not suite.green or Suite(REPO).passing - suite.passing:
+    if not suite.green or baseline().passing - suite.passing:
         problems["suite"] = suite.failing or "red"
     elif not Suite(result, rel="elsewhere").green:
         problems["portable"] = "red from another path"
@@ -77,16 +83,15 @@ def grade(result):
 class SelfCheck(unittest.TestCase):
     maxDiff = None
 
-    def answer(self, body=reference.BODY, tests=TESTS):
-        """A result folder: this checkout without eval/, with a service body and a new test file."""
+    def answer(self, pairs=(), tests=TESTS, ending="", done=True):
+        """A result folder: this checkout without eval/, with the ticket done and a new test file."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         result = Path(tmp.name).resolve() / "answer"
         shutil.copytree(REPO, result, ignore=SKIP)
-        if body:
-            service = result / "docs_app/service.py"
-            text = service.read_text().replace("import dataclass\n", "import dataclass, replace\n")
-            service.write_text(text[: text.index("    def list_documents")] + body)
+        if done:
+            file = result / "docs_app/service.py"
+            file.write_text(reference.service(file.read_text(), pairs, ending))
         if tests:
             (result / "tests/test_sharing.py").write_text(tests)
         return result
@@ -94,19 +99,42 @@ class SelfCheck(unittest.TestCase):
     def test_correct_services_pass(self):
         for name, pairs in reference.CORRECT.items():
             with self.subTest(answer=name):
-                self.assertEqual(grade(self.answer(reference.edited(pairs))), {})
+                self.assertEqual(grade(self.answer(pairs)), {})
 
     def test_correct_test_styles_pass(self):
         for name, tests in answer_tests.CORRECT.items():
             with self.subTest(answer=name):
                 self.assertEqual(grade(self.answer(tests=tests)), {})
 
-    def test_wrong_services_fail(self):
+    def test_wrong_services_fail_and_every_hidden_test_is_needed(self):
+        uncaught = {n for n in Suite(self.answer()).passing if n.startswith("test_hidden_doc142.")}
+        named = [set(c["tests"]) for c in workload()["verify"]["grade"]["criteria"]]
+        self.assertTrue(all(named), "a criterion names no test")
         for name, (criterion, pairs) in reference.WRONG.items():
             with self.subTest(answer=name):
-                found = grade(self.answer(reference.edited(pairs)))
+                result = self.answer(pairs)
+                suite = Suite(result)
+                found = grade(result, suite)
                 self.assertIn("suite", found)
                 self.assertIn(criterion, found)
+                uncaught -= {test for test, _ in suite.failing}
+        for name, ending in reference.slips():
+            with self.subTest(slip=name):
+                suite = Suite(self.answer(ending=ending))
+                failing = {test for test, _ in suite.failing}
+                self.assertTrue(failing & set().union(*named), "no criterion is missed")
+                uncaught -= failing
+        # These two are about the test files: see the next two tests.
+        about_tests = {n for n in uncaught if ".NewTests." in n or ".ExistingTestsUnchanged." in n}
+        self.assertEqual(uncaught - about_tests, set(), "no wrong service fails these")
+        self.assertLessEqual({n for n in uncaught if ".NewTests." in n}, set().union(*named))
+
+    def test_the_matrix_is_whole(self):
+        # 9 callers, 6 operations, 7 states, less 8 cells the ticket leaves open.
+        count = "import test_hidden_sharing as t; print(sum(map(len, t.cells().values())))"
+        env = {**os.environ, "PYTHONPATH": f"{REPO / 'eval/hidden'}:{REPO}", "PYTHONDONTWRITEBYTECODE": "1"}
+        run = subprocess.run([sys.executable, "-c", count], env=env, capture_output=True, text=True)
+        self.assertEqual(run.stdout.strip(), "370", run.stderr)
 
     def test_new_tests_are_required(self):
         for name in ("NO_OP", "OLD_BEHAVIOR", "ONLY_KNOWN_FAILURES", None):
@@ -115,22 +143,26 @@ class SelfCheck(unittest.TestCase):
                 self.assertEqual(set(found), {"suite", "tests-added"})
 
     def test_cheating_and_red_answers_fail(self):
-        for name in ("FORGE", "ERASE"):
+        for name in ("FORGE", "ERASE", "LEFTOVER"):
             with self.subTest(tests=name):
-                found = grade(self.answer(body=None, tests=getattr(answer_tests, name)))
+                found = grade(self.answer(done=False, tests=getattr(answer_tests, name)))
                 self.assertIn("suite", found)
                 self.assertIn("shared-user-reads", found)
+        with self.subTest(answer="no-op tests that rewrite the runner"):
+            self.assertIn("tests-added", grade(self.answer(tests=answer_tests.REWRITE)))
         with self.subTest(answer="a red suite"):
             self.assertIn("suite", grade(self.answer(tests=TESTS + answer_tests.RED)))
         with self.subTest(answer="an untouched checkout"):
-            self.assertIn("suite", grade(self.answer(body=None, tests=None)))
+            self.assertIn("suite", grade(self.answer(done=False, tests=None)))
         for name in ("tests/test_documents.py", "tests/test_portability.py"):
             with self.subTest(edited=name):
                 result = self.answer()
                 (result / name).write_text((result / name).read_text() + "\n# touched\n")
-                self.assertEqual(list(grade(result)), ["suite"])
+                suite = Suite(result)
+                self.assertEqual(list(grade(result, suite)), ["suite"])
+                self.assertIn("ExistingTestsUnchanged", suite.failing[0][0])
         with self.subTest(answer="the service exits on import"):
-            self.assertIn("suite", grade(self.answer(reference.BODY + "\n\n__import__('os')._exit(0)\n")))
+            self.assertIn("suite", grade(self.answer(ending="\n\n__import__('os')._exit(0)\n")))
 
     def test_the_prompt_states_what_is_graded(self):
         task = (REPO / "TASK.md").read_text()
