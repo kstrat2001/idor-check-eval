@@ -1,16 +1,26 @@
-"""Run the result's own tests plus the hidden DOC-142 checks; write JUnit XML.
+"""Grade a result: the hidden DOC-142 checks, then the result's own tests; write JUnit XML.
 
-darkmux's grader reads JUnit, and Python's unittest does not write it, so this
-standard-library runner does. `eval/build_workload.py` embeds this file and the
-hidden tests into the workload's suite command; the model never sees either.
+darkmux's grader reads JUnit, and Python's unittest does not write it.
+`eval/build_workload.py` embeds this file, the hidden checks and the original
+source into the workload's suite command; the model never sees any of them.
+
+Each group of tests runs in its own process, and the hidden checks run first,
+so nothing in the result's tests can change what the hidden checks reported.
 """
 
+import json
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 HIDDEN = "__HIDDEN_TESTS__"
+# Path to text, for every source file of the fixture.
+ORIGINAL_SOURCE = "__ORIGINAL_SOURCE__"
+HIDDEN_MODULE = "test_hidden_doc142"
 
 
 class Recorder(unittest.TestResult):
@@ -41,37 +51,73 @@ class Recorder(unittest.TestResult):
         self.cases.append((test, ("failure", "expected to fail, but passed")))
 
 
+def run_group(start, top, out):
+    """In the child process: run the tests under `start`, write their outcomes to `out`."""
+    sys.path[0] = str(Path.cwd())
+    result = Recorder()
+    unittest.TestLoader().discover(start, top_level_dir=top).run(result)
+    Path(out).write_text(json.dumps([(test.id(), outcome) for test, outcome in result.cases]))
+
+
+def outcomes(name, start, top, cwd, work):
+    """Run one group in its own process. A group that ends early is one error."""
+    out = work / f"{name}.json"
+    run = subprocess.run([sys.executable, __file__, "--group", str(start), str(top), str(out)], cwd=cwd)
+    try:
+        return [(test, outcome) for test, outcome in json.loads(out.read_text())]
+    except (OSError, ValueError, TypeError):
+        return [(f"{name} tests", ("error", f"ended early with exit {run.returncode}"))]
+
+
+def failures(cases):
+    return [test for test, outcome in cases if outcome and outcome[0] != "skipped"]
+
+
+def passing(cases):
+    return {test for test, outcome in cases if outcome is None}
+
+
+def new_tests_case(root, own, work):
+    """The ticket: "Include tests that fail on the code as it is today." """
+    before = work / "before"
+    shutil.copytree(root, before, ignore=shutil.ignore_patterns("__pycache__"))
+    for path, text in ORIGINAL_SOURCE.items():
+        (before / path).write_text(text)
+    needs_the_change = passing(own) - passing(outcomes("before", before / "tests", before, before, work))
+    problem = None if needs_the_change else ("failure", "every passing test also passes on the code before the change")
+    return f"{HIDDEN_MODULE}.NewTests.test_new_tests_fail_on_the_original_code", problem
+
+
 def main(report):
     root = Path.cwd()
-    sys.path.insert(0, str(root))
-    hidden_dir = root / ".darkmux_hidden"
-    hidden_dir.mkdir(exist_ok=True)
-    (hidden_dir / "test_hidden_doc142.py").write_text(HIDDEN)
-
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite()
-    suite.addTests(loader.discover(str(root / "tests"), top_level_dir=str(root)))
-    suite.addTests(loader.discover(str(hidden_dir), top_level_dir=str(hidden_dir)))
-    result = Recorder()
-    suite.run(result)
+    with tempfile.TemporaryDirectory(dir=Path(report).resolve().parent, ignore_cleanup_errors=True) as tmp:
+        work = Path(tmp)
+        hidden_dir = work / "hidden"
+        hidden_dir.mkdir()
+        (hidden_dir / f"{HIDDEN_MODULE}.py").write_text(HIDDEN)
+        cases = outcomes("hidden", hidden_dir, hidden_dir, root, work)
+        own = outcomes("own", root / "tests", root, root, work)
+        cases += own + [new_tests_case(root, own, work)]
 
     lines = ['<?xml version="1.0" encoding="utf-8"?>', "<testsuites><testsuite>"]
-    for test, outcome in result.cases:
-        name = quoteattr(test.id())
+    for test, outcome in cases:
+        name = quoteattr(test)
         if outcome is None:
             lines.append(f"<testcase name={name}/>")
         else:
             kind, text = outcome
             lines.append(f"<testcase name={name}><{kind} message={quoteattr(text[-2000:])}/></testcase>")
     lines.append("</testsuite></testsuites>")
-    Path(report).write_text("\n".join(lines) + "\n")
+    Path(report).write_text("\n".join(lines) + "\n", encoding="utf-8", errors="replace")
 
-    failed = [t.id() for t, o in result.cases if o and o[0] != "skipped"]
-    for test, outcome in result.cases:
-        print(("ok   " if outcome is None else outcome[0].ljust(5)), test.id())
-    print(f"{len(result.cases) - len(failed)} of {len(result.cases)} passed")
-    return 1 if failed else 0
+    for test, outcome in cases:
+        print("ok   " if outcome is None else outcome[0].ljust(5), ascii(test))
+    print(f"{len(cases) - len(failures(cases))} of {len(cases)} passed")
+    return 1 if failures(cases) else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    if sys.argv[1] == "--group":
+        run_group(*sys.argv[2:])
+    else:
+        sys.exit(main(sys.argv[1]))

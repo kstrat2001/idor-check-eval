@@ -1,8 +1,9 @@
-"""Regenerate the suite command in workloads/idor-check.json from hidden/.
+"""Rebuild workloads/idor-check.json from TASK.md (the prompt) and hidden/ (the suite command).
 
 The grader runs the suite command inside a copy of the result, where this
-folder does not exist, so the hidden tests travel inside the command itself.
-Edit hidden/*.py, then run: python3 eval/build_workload.py
+folder does not exist, so the hidden tests and the original source travel inside the command itself. The
+runner is written next to the report and run as a file.
+Edit TASK.md, docs_app/ or hidden/*.py, then run: python3 eval/build_workload.py
 """
 
 import hashlib
@@ -18,12 +19,18 @@ originals = {
     for f in sorted((REPO / "tests").glob("*.py"))
 }
 hidden = hidden.replace('"__ORIGINAL_TEST_FILES__"', repr(originals))
-script = runner.replace('"__HIDDEN_TESTS__"', repr(hidden))
+source = {f.relative_to(REPO).as_posix(): f.read_text() for f in sorted((REPO / "docs_app").glob("*.py"))}
+script = runner.replace('"__HIDDEN_TESTS__"', repr(hidden)).replace('"__ORIGINAL_SOURCE__"', repr(source))
 assert "DARKMUX_GRADE" not in script
-command = "python3 - ${REPORT} <<'DARKMUX_GRADE'\n" + script + "DARKMUX_GRADE\n"
+command = (
+    'runner="$(dirname ${REPORT})/run_junit.py"\n'
+    "cat > \"$runner\" <<'DARKMUX_GRADE'\n" + script + "DARKMUX_GRADE\n"
+    'python3 "$runner" ${REPORT}\n'
+)
 
 path = HERE / "workloads" / "idor-check.json"
 doc = json.loads(path.read_text())
+doc["workload"]["prompt"] = (REPO / "TASK.md").read_text().rstrip("\n")
 doc["workload"]["verify"]["grade"]["suite"]["command"] = command
 path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
 print(f"updated {path.name}: suite command is {len(command)} bytes")
