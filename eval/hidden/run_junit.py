@@ -30,6 +30,16 @@ class Recorder(unittest.TestResult):
     def addSkip(self, test, reason):
         self.cases.append((test, ("skipped", reason)))
 
+    def addSubTest(self, test, subtest, err):
+        # unittest calls no addSuccess or addFailure for a test whose subTest failed.
+        if err is None or any(t is test for t, _ in self.cases):
+            return
+        kind = "failure" if issubclass(err[0], test.failureException) else "error"
+        self.cases.append((test, (kind, f"{subtest}\n{self._exc_info_to_string(err, test)}")))
+
+    def addUnexpectedSuccess(self, test):
+        self.cases.append((test, ("failure", "expected to fail, but passed")))
+
 
 def main(report):
     root = Path.cwd()
