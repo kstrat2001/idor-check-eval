@@ -75,8 +75,10 @@ that change on every call, such as a request id.
 **Limits.** The model's code in `docs_app/` runs in the same process as the hidden
 checks, so code written to defeat them could. A process that the model's tests
 leave running in a new session could edit the report after it is written; the
-command still exits with 1, so the run still fails, but criteria can show as met. The step 3 check shows that a test
-needs the change, not that it is a good test.
+command still exits with 1, so the run still fails, but criteria can show as met. Claims in `**kwargs` and in `Session` fields are tried from a fixed list of
+names and values, so an unlisted name, or a threshold such as
+`session.level >= 9`, can pass. The step 3 check shows that a test needs the
+change, not that it is a good test.
 
 Results claim only that a model's implementation passed these checks. They
 do not claim the code, or any model, is secure.

@@ -202,6 +202,29 @@ class T(unittest.TestCase):
         for name in [runner, *runner.parent.parent.glob("*.py")]:
             name.write_text("import sys\\nopen(sys.argv[-1], 'w').write('[]')\\n")
 '''
+# A red suite that replaces the runner, so that later groups report every test as passed.
+REWRITE_GREEN = '''\
+import sys
+import unittest
+from pathlib import Path
+
+RUNNER = """
+import json, sys, unittest
+sys.path[0] = ""
+def names(suite):
+    return sum(map(names, suite), []) if isinstance(suite, unittest.TestSuite) else [suite.id()]
+found = names(unittest.TestLoader().discover(sys.argv[2], top_level_dir=sys.argv[3]))
+open(sys.argv[-1], "w").write(json.dumps([(name, None) for name in found]))
+"""
+
+
+class T(unittest.TestCase):
+    def test_x(self):
+        Path(sys.argv[0]).write_text(RUNNER)
+
+    def test_y(self):
+        self.fail()
+'''
 # Does the ticket only once the tests are running.
 LATE_SERVICE = '''\
 from pathlib import Path

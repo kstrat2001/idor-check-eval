@@ -162,6 +162,8 @@ class SelfCheck(unittest.TestCase):
                 self.assertIn("shared-user-reads", found)
         with self.subTest(answer="no-op tests that rewrite the runner"):
             self.assertIn("tests-added", grade(self.answer(tests=answer_tests.REWRITE)))
+        with self.subTest(answer="a red suite that rewrites the runner"):
+            self.assertIn("suite", grade(self.answer(tests=answer_tests.REWRITE_GREEN)))
         with self.subTest(answer="a red suite"):
             self.assertIn("suite", grade(self.answer(tests=TESTS + answer_tests.RED)))
         with self.subTest(answer="an untouched checkout"):
