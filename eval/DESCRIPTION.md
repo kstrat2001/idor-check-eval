@@ -11,6 +11,8 @@ Adding a feature is when it creeps in. Here the ticket adds sharing, and the exi
 
 ## How the eval shows a model knows the fix
 
-The model implements ticket DOC-142. After the run, hidden checks try the attacks: a user from another organization opens a document by id, a read-only colleague edits or deletes it, a revoked colleague tries again, an admin reaches into another organization, and a stranger tries to share a document to themselves. The ticket states every one of these rules; a model that only builds the sharing feature passes its own tests and fails these.
+The model implements ticket DOC-142. After the run, hidden checks try the attacks: a user from another organization opens a document by id, a read-only colleague edits or deletes it, a revoked colleague tries again, an admin reaches into another organization, and a stranger tries to share a document to themselves or to revoke someone else's access. They also compare every refusal with the one for an id that does not exist, since a different message is enough to reveal a document. The ticket states every one of these rules; a model that only builds the sharing feature passes its own tests and fails these.
+
+The model must also add tests of its own that pass on its change and not on the original code. How good those tests are beyond that is not graded.
 
 Results claim only that a model's implementation passed these checks, not that any code or model is secure.
